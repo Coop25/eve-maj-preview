@@ -136,7 +136,7 @@ pub const Bind = struct {
         if (try self.widgets.checkbox(context, fieldKey(ref, field), label, &is_checked)) ref.set(field, is_checked);
     }
 
-    /// For a setting named for what it turns off, e.g. disableUpdateChecks: on while the setting is false.
+    /// For a setting named for what it turns off, e.g. disable_update_checks: on while the setting is false.
     pub fn invertedToggle(self: *Bind, context: *ui.Frame, ref: anytype, comptime field: []const u8, label: []const u8) !void {
         var is_checked: bool = !ref.get(field);
         if (try self.widgets.checkbox(context, fieldKey(ref, field), label, &is_checked)) ref.set(field, !is_checked);
@@ -163,7 +163,7 @@ pub const Bind = struct {
     pub fn unitNumberBox(self: *Bind, context: *ui.Frame, ref: anytype, comptime field: []const u8, unit: []const u8, options: NumberOptions) !void {
         const key = fieldKey(ref, field);
         const shown_unit = shownUnit(ref, field, unit, options);
-        const box = try openUnitField(context, key.indexed(6), key.indexed(2), shown_unit);
+        const box = try openUnitField(context, key.indexed(6), key.indexed(2), shown_unit, try numberRoom(context, ref, field, options));
         try self.styledNumberBox(context, ref, field, options, &style.unit_field_input);
         try context.e(Text{ .selectable = false, .key = key.indexed(3), .content = shown_unit, .style = &style.muted_text });
         try box.close(context);
@@ -243,7 +243,7 @@ pub const Bind = struct {
     /// optionalValueBox with `unit` inside the box, e.g. "px"; draws its frame and unit with `key` indices 5 and 6.
     pub fn optionalUnitValueBox(self: *Bind, context: *ui.Frame, key: ui.Key, value: ?f64, placeholder: []const u8, unit: []const u8) !Typed {
         const shown_unit = lang.text(unit);
-        const field_rect = try openUnitField(context, key.indexed(6), key, shown_unit);
+        const field_rect = try openUnitField(context, key.indexed(6), key, shown_unit, style.UNIT_FIELD_NUMBER_ROOM);
         const typed = try self.optionalValueBox(context, key, value, placeholder, &style.unit_field_input);
         try context.e(Text{ .selectable = false, .key = key.indexed(5), .content = shown_unit, .style = &style.muted_text });
         try field_rect.close(context);
@@ -378,6 +378,21 @@ pub const Bind = struct {
         try row.close(context);
     }
 
+    /// Several bool settings as one row of buttons, each on or off by itself; `option_labels` names each of `fields` in order.
+    pub fn toggleSegments(self: *Bind, context: *ui.Frame, ref: anytype, comptime fields: []const []const u8, label: []const u8, comptime option_labels: []const []const u8) !void {
+        comptime std.debug.assert(option_labels.len == fields.len);
+        const key = fieldKey(ref, fields[0]);
+        const row = try self.widgets.openBinding(context, key, label);
+        var selected: [fields.len]bool = undefined;
+        inline for (fields, 0..) |field, index| selected[index] = ref.get(field);
+        if (try self.widgets.toggleSegments(context, key.indexed(2), option_labels, &selected)) |clicked| {
+            inline for (fields, 0..) |field, index| {
+                if (index == clicked) ref.set(field, !selected[index]);
+            }
+        }
+        try row.close(context);
+    }
+
     /// Just the dropdown, for a row or grid of several.
     pub fn choiceBox(self: *Bind, context: *ui.Frame, ref: anytype, comptime field: []const u8) !void {
         try self.dropdown(context, ref, field, false);
@@ -478,7 +493,7 @@ pub const Bind = struct {
     /// For a value that isn't one setting, e.g. a slider's "85 %"; returns it on blur, using `key` indices 4 to 6.
     fn unitValueBox(self: *Bind, context: *ui.Frame, key: ui.Key, value: f64, unit: []const u8) !?f64 {
         const box_key = key.indexed(4);
-        const field_rect = try openUnitField(context, key.indexed(6), box_key, unit);
+        const field_rect = try openUnitField(context, key.indexed(6), box_key, unit, style.UNIT_FIELD_NUMBER_ROOM);
         const typed = try self.valueBox(context, box_key, value, &style.unit_field_input);
         if (unit.len > 0) try context.e(Text{ .selectable = false, .key = key.indexed(5), .content = unit, .style = &style.muted_text });
         try field_rect.close(context);
@@ -606,14 +621,26 @@ pub fn rangeOf(comptime T: type, comptime field: []const u8) ?[2]f32 {
     return .{ @as(f32, bounds[0]), @as(f32, bounds[1]) };
 }
 
-/// A number input and its unit in one box, outlined while `input_key` has focus and widened to fit `shown_unit`; the caller adds both and closes it.
-fn openUnitField(context: *ui.Frame, key: ui.Key, input_key: ui.Key, shown_unit: []const u8) !ui.component.Rect {
+/// A number input and its unit in one box, outlined while `input_key` has focus; the caller adds both and closes it.
+fn openUnitField(context: *ui.Frame, key: ui.Key, input_key: ui.Key, shown_unit: []const u8, number_room: f32) !ui.component.Rect {
     const is_focused = context.ui().focused(input_key.hash());
     const unit_width = try widgets_mod.textWidth(context, shown_unit, &style.muted_text);
-    const width = @max(style.NUMBER_WIDTH, @ceil(style.UNIT_FIELD_NUMBER_ROOM + unit_width));
+    const width = @max(style.NUMBER_WIDTH, @ceil(number_room + unit_width));
     const field_rect = ui.component.Rect{ .key = key, .style = try widgets_mod.withWidth(context, if (is_focused) &style.unit_field_focused else &style.unit_field, width) };
     _ = try field_rect.open(context);
     return field_rect;
+}
+
+/// A whole-number setting's room fits its widest bound, so a small count's box stays narrow; never more than the usual room.
+fn numberRoom(context: *ui.Frame, ref: anytype, comptime field: []const u8, options: NumberOptions) !f32 {
+    const F = FieldOf(@TypeOf(ref), field);
+    const N = if (@typeInfo(F) == .optional) @typeInfo(F).optional.child else F;
+    const T = @typeInfo(@FieldType(@TypeOf(ref), "ptr")).pointer.child;
+    const bounds = comptime rangeOf(T, field) orelse return style.UNIT_FIELD_NUMBER_ROOM;
+    if (@typeInfo(N) != .int or options.shows_seconds) return style.UNIT_FIELD_NUMBER_ROOM;
+    var widest: f32 = 0;
+    for (bounds) |bound| widest = @max(widest, try widgets_mod.textWidth(context, try context.arena().print("{d}", .{bound}), &style.unit_field_input));
+    return @min(style.UNIT_FIELD_NUMBER_ROOM, style.UNIT_FIELD_EDGES + widest);
 }
 
 /// `unit` translated, or `options.singular_unit` while the setting is 1.
@@ -633,7 +660,7 @@ fn FieldOf(comptime Ref: type, comptime field: []const u8) type {
 /// Null when `field` has no default, so its swatch offers no Reset.
 fn defaultOf(comptime Ref: type, comptime field: []const u8) ?@FieldType(@typeInfo(@FieldType(Ref, "ptr")).pointer.child, field) {
     const T = @typeInfo(@FieldType(Ref, "ptr")).pointer.child;
-    return comptime std.meta.fieldInfo(T, @field(std.meta.FieldEnum(T), field)).attrs.defaultValue(@FieldType(T, field));
+    return comptime @typeInfo(T).@"struct".field_attrs[std.meta.fieldIndex(T, field).?].defaultValue(@FieldType(T, field));
 }
 
 /// Unique per setting, and per item when the setting is in a list.
@@ -642,7 +669,7 @@ fn fieldKey(ref: anytype, comptime field: []const u8) ui.Key {
     return ui.Key.str("knots.bind:" ++ @typeName(T) ++ "." ++ field).indexed(ref.index);
 }
 
-/// Debug only: typing something else is the user's to see, as the box shows the old value again.
+/// Debug only: the user already sees the mistake, as the box goes back to the old value.
 fn logNotANumber(typed: []const u8, err: std.fmt.ParseFloatError) void {
     slog.debug("Kept the previous value: '{s}' isn't a number: {}", .{ typed, err });
 }

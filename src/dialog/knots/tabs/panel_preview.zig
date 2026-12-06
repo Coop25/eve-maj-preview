@@ -4,6 +4,7 @@ const ui = @import("ui");
 const list_look = @import("../../../panels/list_look.zig");
 const palette = @import("../../../palette.zig");
 const panel_header = @import("../../../panels/panel_header.zig");
+const laser_glyphs = @import("../../../activity/laser_glyphs.zig");
 const glyphs = @import("../glyphs.zig");
 const style = @import("../style.zig");
 const widgets = @import("../widgets.zig");
@@ -25,8 +26,10 @@ pub const PART_PADDING: i32 = 3;
 const PART_RADIUS: f32 = 3;
 /// style.bench_stage's padding either side of the preview.
 const STAGE_PADDING_X: f32 = 12;
-/// Under the part keys, so a row's key can't meet a part's.
+/// Where row key indices start, past the part keys', so a row's key never equals a part's.
 const ROW_KEY_INDEX = 1000;
+/// The previews' mining sample: two of three fitted lasers cycling.
+pub const SAMPLE_LASERS: laser_glyphs.Lasers = .{ .active_count = 2, .fitted_count = 3 };
 
 /// A preview's stage across the top, then its parts list beside the selected part's settings; the caller fills it in that order and closes it.
 pub const Bench = struct {
@@ -114,12 +117,12 @@ pub const Part = struct {
         /// The stage's Show Off is on.
         shows_off: bool,
 
-        /// Off, unselected and not asked for: drawn unseen, keeping its room.
+        /// Off, unselected and Show Off is off: drawn invisibly, still taking its space.
         pub fn isHidden(self: State) bool {
             return !self.is_shown and !self.is_selected and !self.shows_off;
         }
 
-        /// For what the part holds, which the part's own opacity doesn't reach: none while hidden, faded while off.
+        /// Opacity for the part's contents, which its own opacity doesn't reach: none while hidden, faded while off.
         pub fn contentOpacity(self: State) f32 {
             if (self.isHidden()) return 0;
             return if (self.is_shown) 1 else style.OFF_TEXT_OPACITY;
@@ -156,7 +159,7 @@ pub const Part = struct {
             if (box.w() == 0) {
                 context.requestRedraw();
             } else {
-                try widgets.dashedOutline(context, self.button.key.indexed(1), .{ box.w(), box.h() }, self.inset);
+                try widgets.dashedOutline(context, widgets.partKey(self.button.key, .outline), .{ box.w(), box.h() }, self.inset);
             }
         }
         try self.button.close(context);
@@ -170,7 +173,7 @@ pub fn Picker(comptime Kind: type) type {
         selected: Kind,
         /// The stage's Show Off: off parts are drawn as ghosts.
         shows_off: bool = false,
-        /// The part whose row was hovered last frame, lit on the preview.
+        /// The part whose row was lit last frame, lit on the preview too.
         lit: ?Kind = null,
         /// The header was hovered last frame, outlining the frame it selects.
         is_header_hovered: bool = false,
@@ -183,7 +186,7 @@ pub fn Picker(comptime Kind: type) type {
             /// English; translated when drawn.
             label: []const u8,
             is_shown: bool,
-            /// The dot's, e.g. the part's text colour.
+            /// The dot's colour, e.g. the part's text colour.
             color: u32,
             /// A rule goes above it.
             starts_group: bool = false,
@@ -234,57 +237,56 @@ pub fn Picker(comptime Kind: type) type {
             context.requestRedraw();
         }
 
-        /// One row per part: its dot and name, which select it, then whatever on switch `draw_switch` draws for it, named after the part.
+        /// One row per part: its dot and name, which select it, then the switch `draw_switch` draws for it, named after the part.
         pub fn partList(self: *Self, window: *Window, context: *ui.Frame, rows: []const Row, comptime draw_switch: fn (*Window, *ui.Frame, Kind) anyerror!void) !void {
-            var hovered: ?Kind = null;
+            var lit_part: ?Kind = null;
             for (rows, 0..) |row, index| {
                 if (index > 0 and row.starts_group) try context.e(Rect{ .key = self.rowKey(row.part).indexed(3), .style = &style.part_list_divider });
-                if (try self.partRow(window, context, row, draw_switch)) hovered = row.part;
+                if (try self.partRow(window, context, row, draw_switch)) lit_part = row.part;
             }
-            if (hovered != self.lit) {
-                self.lit = hovered;
+            if (lit_part != self.lit) {
+                self.lit = lit_part;
                 context.requestRedraw();
             }
         }
 
-        /// Returns whether its name is hovered.
+        /// Returns whether it's lit: the cursor is anywhere in last frame's box, since knots only hovers the innermost element.
         fn partRow(self: *Self, window: *Window, context: *ui.Frame, row: Row, comptime draw_switch: fn (*Window, *ui.Frame, Kind) anyerror!void) !bool {
             const arena = context.arena();
+            const ui_state = context.ui();
             const key = self.rowKey(row.part);
+            const line_key = key.indexed(4);
+            _ = try ui_state.state.getOrCreate(.measured, ui_state.allocator, line_key.hash());
+            const mouse = ui_state.input.mouse_pos;
+            const is_lit = widgets.measuredBox(ui_state, line_key).contains(.{ @floatCast(mouse[0]), @floatCast(mouse[1]) });
             const is_selected = self.selected == row.part;
-            const line = Rect{ .key = key.indexed(4), .style = if (is_selected) &style.part_row_selected else &style.part_row };
-            _ = try line.open(context);
+            const line_style = if (is_lit) &style.part_row_lit else if (is_selected) &style.part_row_selected else &style.part_row;
+            // Interactive, so the cursor leaving the row redraws it unlit.
+            _ = try ui_state.openStyled(line_key, .{ .base = &Rect.base.root, .user = line_style }, .{}, .{ .interactive = true });
+            const line = Rect{ .key = line_key, .style = line_style };
             const button = Button{ .key = key, .style = &style.part_row_button };
             const response = try button.openResponse(context);
             const shown = lang.text(row.label);
-            try context.ui().setAccessibilityName(response.id, shown);
-            if (response.hovered) context.ui().requestCursor(.pointer);
+            try ui_state.setAccessibilityName(response.id, shown);
+            if (response.hovered) ui_state.requestCursor(.pointer);
             const dot = try arena.create(ui.Style);
             dot.* = if (row.is_shown) style.part_dot.with(.{ .background = color_convert.solid(row.color) }) else style.part_dot_off;
-            try context.e(Rect{ .key = key.indexed(1), .style = dot });
+            try context.e(Rect{ .key = widgets.partKey(key, .dot), .style = dot });
             const label_style = if (is_selected) &style.part_row_label_selected else if (row.is_shown) &style.part_row_label else &style.part_row_label_off;
-            try context.e(Text{ .selectable = false, .key = key.indexed(2), .content = shown, .style = label_style });
+            try context.e(Text{ .selectable = false, .key = widgets.partKey(key, .label), .content = shown, .style = label_style });
             try button.close(context);
             const previous_name = window.widgets.useControlName(shown);
             try draw_switch(window, context, row.part);
             _ = window.widgets.useControlName(previous_name);
             try line.close(context);
             if (response.clicked) self.select(context, row.part);
-            return response.hovered;
+            return is_lit;
         }
 
         fn rowKey(self: *const Self, part: Kind) ui.Key {
             return self.part_key.indexed(ROW_KEY_INDEX).indexed(@backingInt(part));
         }
     };
-}
-
-/// The inspector's heading: the selected part's `title`.
-pub fn inspectorTitle(context: *ui.Frame, key: ui.Key, title: []const u8) !void {
-    const row = Rect{ .key = key, .style = &style.inspector_title };
-    _ = try row.open(context);
-    try context.e(Text{ .selectable = false, .key = key.indexed(1), .content = lang.text(title), .style = &style.inspector_title_text });
-    try row.close(context);
 }
 
 /// `pixels` real pixels at `scale`.
@@ -314,6 +316,26 @@ pub fn panelGlyph(context: *ui.Frame, key: ui.Key, glyph: glyphs.Glyph, size: i3
     const glyph_style = try arena.create(ui.Style);
     glyph_style.* = .{ .width = .fixed(side), .height = .fixed(side) };
     try context.e(Canvas{ .key = key, .commands = try glyphs.commands(arena, glyph, side, try glyphs.snapOffset(context, key), color_convert.fromArgb(argb).value), .style = glyph_style });
+}
+
+/// Mining's lasers as the panels and thumbnails draw them beside text `font_size` real pixels tall, at `scale`.
+pub fn laserGlyphs(context: *ui.Frame, key: ui.Key, lasers: laser_glyphs.Lasers, font_size: i32, scale: f32, color: ui.Color.Input, opacity: f32) !void {
+    const arena = context.arena();
+    const size: laser_glyphs.Size = .forFont(@floatFromInt(font_size));
+    const row_style = try arena.create(ui.Style);
+    row_style.* = .{ .direction = .row, .@"align" = .center, .gap = scaled(scale, size.gap), .opacity = opacity };
+    const row = Rect{ .key = key, .style = row_style };
+    _ = try row.open(context);
+    const diameter = scaled(scale, size.diameter);
+    const circle: ui.Style = .{ .width = .fixed(diameter), .height = .fixed(diameter), .radius = .{ .fixed = diameter / 2 } };
+    const filled = try arena.create(ui.Style);
+    filled.* = circle.with(.{ .background = color });
+    const ring = try arena.create(ui.Style);
+    ring.* = circle.with(.{ .border_width = .all(size.ring_thickness * scale), .border_color = color });
+    for (0..lasers.fitted_count) |index| {
+        try context.e(Rect{ .key = key.indexed(index + 1), .style = if (index < lasers.active_count) filled else ring });
+    }
+    try row.close(context);
 }
 
 fn headerBar(context: *ui.Frame, key: ui.Key, title: []const u8, count: []const u8, scale: f32) !void {

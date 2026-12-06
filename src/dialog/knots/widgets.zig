@@ -25,11 +25,9 @@ const slog = log.Scoped("dialog_knots");
 const MAX_ROW_HINTS = 128;
 /// A row's tooltip around its label is keyed as the row's own key indexed by this.
 const ROW_TOOLTIP_INDEX = 12;
-/// openModal keys its heading as the modal's own key indexed by this, past Dialog's panel at 2.
-const MODAL_HEADING_INDEX = 3;
 /// Kept between a menu and the window's edges.
 const POPOVER_MARGIN: f32 = 8;
-/// Between a menu and the button it drops from.
+/// Between a menu and the button it opens from.
 const MENU_GAP: f32 = 4;
 /// accentChoices keys each preset as its own key indexed past this, clear of its other parts.
 const ACCENT_PRESET_INDEX = 10;
@@ -41,7 +39,7 @@ const CONFIRM_TIMEOUT_MS = 2000;
 const ROW_DIVIDER_INDEX = 10;
 /// openWrappingBinding's controls are keyed as the row's own key indexed by this.
 const ROW_CONTROLS_INDEX = 13;
-/// Scroll panes that can wait to scroll to their end at once, e.g. a roster and the tab it's on.
+/// How many scroll panes can be waiting to scroll to their end at once, e.g. a roster and the tab it's on.
 const MAX_PENDING_SCROLLS = 4;
 /// Past any pane's height; layout clamps a scroll offset to the content, so this lands at its end.
 const SCROLL_TO_END: f32 = 1e9;
@@ -51,12 +49,17 @@ const SELECT_MAX_WIDTH: f32 = 300;
 const SELECT_MIN_WIDTH: f32 = 170;
 /// Space between a dropdown's longest option and its arrow.
 const SELECT_ARROW_GAP: f32 = 12;
+/// The index partKey puts between a component's key and its part's, above any index knots uses for its components' own parts.
+const PART_NAMESPACE = std.math.maxInt(u32);
 
 /// The open tab's scrolling content, which form draws each tab in.
 pub const TAB_CONTENT_KEY: ui.Key = .str("knots.content");
 
 /// A laid-out element's rectangle, in window coordinates.
 pub const Box = @FieldType(ui.State.Measured, "box");
+
+/// What the dialog draws inside a knots component, keyed by partKey.
+pub const Part = enum { glyph, label, detail, badge, heading, dot, column, knob, spacer, swatch, chevron, outline, lasers, keycap, wrapped, line };
 
 /// What a notice's button opens, named here since the tabs can't reach form's Tab.
 pub const NoticeTarget = enum { notifications, log_monitoring };
@@ -583,8 +586,9 @@ pub const Widgets = struct {
         self.search.captureText(label);
         const tip = Tooltip{ .key = key, .content = label };
         _ = try tip.open(context);
-        const is_clicked = try glyphButton(context, key.indexed(3), .refresh, "", button_style, false);
-        try context.ui().setAccessibilityName(key.indexed(3).hash(), label);
+        const button_key = partKey(key, .wrapped);
+        const is_clicked = try glyphButton(context, button_key, .refresh, "", button_style, false);
+        try context.ui().setAccessibilityName(button_key.hash(), label);
         try tip.close(context);
         return is_clicked;
     }
@@ -617,6 +621,11 @@ pub const Widgets = struct {
         const previous = self.modes.is_undivided;
         self.modes.is_undivided = is_undivided;
         return previous;
+    }
+
+    /// Leaves the next row without a divider above it, e.g. at the top of a pane with no heading.
+    pub fn restartRows(self: *Widgets) void {
+        self.open.section_row_count = 0;
     }
 
     /// Whether the settings row being drawn is under the mouse, for controls that show more of themselves while it is.
@@ -718,21 +727,49 @@ pub const Widgets = struct {
         return .{ .pane = pane, .content = content };
     }
 
+    /// A scrolling middle for openModal's `modal_key` prompt, short enough that `footer`, its last row, stays in the window.
+    pub fn openModalScroll(self: *Widgets, context: *ui.Frame, modal_key: ui.Key, key: ui.Key, footer: ui.Key) !ScrollPane {
+        const ui_state = context.ui();
+        const heading_key = partKey(modal_key, .heading);
+        _ = try ui_state.state.getOrCreate(.measured, ui_state.allocator, heading_key.hash());
+        _ = try ui_state.state.getOrCreate(.measured, ui_state.allocator, footer.hash());
+        // Measured last frame: the heading and footer keep their heights however tall the pane gets.
+        const heading = measuredBox(ui_state, heading_key);
+        const pane = measuredBox(ui_state, key);
+        const last = measuredBox(ui_state, footer);
+        if (last.h() == 0) context.requestRedraw();
+        const window_height: f32 = @floatFromInt(context.input().logical_extent.height);
+        const above = pane.y() - heading.y();
+        const below = last.y() + last.h() - (pane.y() + pane.h());
+        const max_height = @max(0, window_height - style.MODAL_CHROME_HEIGHT - above - below);
+        return self.openScrollPane(context, key, .{
+            .pane = try withMaxHeight(context, style.modal_scroll.pane, max_height),
+            .scrolling = try withMaxHeight(context, style.modal_scroll.scrolling, max_height),
+            .content = style.modal_scroll.content,
+        });
+    }
+
     /// Returns the index clicked, unless it's `selected`.
     pub fn segmented(self: *Widgets, context: *ui.Frame, key: ui.Key, options: []const []const u8, selected: usize) !?usize {
         const group = Rect{ .key = key, .style = &style.segmented };
         _ = try group.open(context);
         var clicked_index: ?usize = null;
         for (options, 0..) |option, index| {
-            const shown = lang.text(option);
-            self.search.captureText(shown);
             const is_selected = index == selected;
-            if ((try context.interact(Button{
-                .key = key.indexed(index + 1),
-                .label = shown,
-                .style = if (is_selected) &style.segment_selected else &style.segment,
-                .parts = .{ .label = if (is_selected) &style.segment_label_selected else &style.segment_label },
-            })).clicked and !is_selected) clicked_index = index;
+            if (try self.segment(context, key.indexed(index + 1), option, is_selected) and !is_selected) clicked_index = index;
+        }
+        try group.close(context);
+        return clicked_index;
+    }
+
+    /// segmented with each option on or off by itself; returns the index clicked, to flip.
+    pub fn toggleSegments(self: *Widgets, context: *ui.Frame, key: ui.Key, options: []const []const u8, selected: []const bool) !?usize {
+        std.debug.assert(options.len == selected.len);
+        const group = Rect{ .key = key, .style = &style.segmented };
+        _ = try group.open(context);
+        var clicked_index: ?usize = null;
+        for (options, selected, 0..) |option, is_selected, index| {
+            if (try self.segment(context, key.indexed(index + 1), option, is_selected)) clicked_index = index;
         }
         try group.close(context);
         return clicked_index;
@@ -1022,12 +1059,24 @@ pub const Widgets = struct {
     fn linkedSwitchRow(self: *Widgets, context: *ui.Frame, key: ui.Key, label: []const u8, link_label: ?[]const u8, is_checked: *bool) !LinkedSwitch {
         const row = try self.openBinding(context, key, label);
         try context.e(Rect{ .key = key.indexed(3), .style = &style.spacer });
-        const is_link_clicked = if (link_label) |text| (try context.interact(Button{ .key = key.indexed(5), .label = lang.text(text), .style = &style.link })).clicked else false;
+        const is_link_clicked = if (link_label) |text| try link(context, key.indexed(5), lang.text(text)) else false;
         const is_flipped = try self.toggleSwitch(context, key.indexed(4), is_checked);
         try row.close(context);
         if (is_flipped or is_link_clicked or !row.is_clicked) return .{ .is_flipped = is_flipped, .is_link_clicked = is_link_clicked };
         is_checked.* = !is_checked.*;
         return .{ .is_flipped = true, .is_link_clicked = false };
+    }
+
+    /// One of segmented's buttons; returns whether it was clicked.
+    fn segment(self: *Widgets, context: *ui.Frame, key: ui.Key, option: []const u8, is_selected: bool) !bool {
+        const shown = lang.text(option);
+        self.search.captureText(shown);
+        return (try context.interact(Button{
+            .key = key,
+            .label = shown,
+            .style = if (is_selected) &style.segment_selected else &style.segment,
+            .parts = .{ .label = if (is_selected) &style.segment_label_selected else &style.segment_label },
+        })).clicked;
     }
 
     /// knots has no switch: a pill button with a sliding knob; returns whether it flipped.
@@ -1039,8 +1088,8 @@ pub const Widgets = struct {
         const button = Button{ .key = key, .style = if (is_checked.*) &style.switch_on else &style.switch_off };
         const response = try button.openResponse(context);
         try context.ui().setAccessibility(response.id, .{ .role = .checkbox, .name = self.open.row_label orelse "", .state = .{ .checked = is_checked.* } });
-        try context.e(Rect{ .key = key.indexed(2), .style = spacer });
-        try context.e(Rect{ .key = key.indexed(1), .style = if (is_checked.*) &style.switch_knob_on else &style.switch_knob_off });
+        try context.e(Rect{ .key = partKey(key, .spacer), .style = spacer });
+        try context.e(Rect{ .key = partKey(key, .knob), .style = if (is_checked.*) &style.switch_knob_on else &style.switch_knob_off });
         try button.close(context);
         if (!response.clicked) return false;
         is_checked.* = !is_checked.*;
@@ -1203,21 +1252,36 @@ pub const Widgets = struct {
     }
 };
 
+/// Inside the component keyed `key`, apart from what knots keys that component's own parts with.
+pub fn partKey(key: ui.Key, part: Part) ui.Key {
+    return key.indexed(PART_NAMESPACE).indexed(@backingInt(part));
+}
+
 /// Opened with `title` as its heading, the rest of the dialog dimmed and blurred behind it; the caller fills and closes it.
 pub fn openModal(context: *ui.Frame, key: ui.Key, is_open: *bool, panel_style: *const ui.Style, title: []const u8) !Dialog {
     const dialog: Dialog = .{ .is_open = is_open, .key = key, .style = panel_style, .parts = .{ .backdrop = &style.modal_backdrop } };
     _ = try dialog.open(context);
-    try context.e(Text{ .selectable = false, .key = key.indexed(MODAL_HEADING_INDEX), .content = title, .style = &style.heading });
+    try context.e(Text{ .selectable = false, .key = partKey(key, .heading), .content = title, .style = &style.heading });
     return dialog;
 }
 
-/// Aligned to `anchor`'s left edge, or its right where there's no room; the caller fills and closes it.
-pub fn openMenu(context: *ui.Frame, key: ui.Key, is_open: *bool, anchor: Box) !Dialog {
-    const viewport_width: f32 = @floatFromInt(context.input().logical_extent.width);
-    const max_x = @max(POPOVER_MARGIN, viewport_width - style.MENU_WIDTH - POPOVER_MARGIN);
-    const left_aligned = anchor.x();
-    const x = std.math.clamp(if (left_aligned <= max_x) left_aligned else anchor.x() + anchor.w() - style.MENU_WIDTH, POPOVER_MARGIN, max_x);
-    return openPlaced(context, key, is_open, &style.menu, .{ x, anchor.y() + anchor.h() + MENU_GAP });
+/// Rising from `anchor`'s top edge, aligned to its left edge, or its right where there's no room; the caller fills and closes it.
+pub fn openMenu(context: *ui.Frame, key: ui.Key, is_open: *bool, anchor: Box, width: f32) !Dialog {
+    const extent = context.input().logical_extent;
+    const max_x = @max(POPOVER_MARGIN, @as(f32, @floatFromInt(extent.width)) - width - POPOVER_MARGIN);
+    const x = std.math.clamp(if (anchor.x() <= max_x) anchor.x() else anchor.x() + anchor.w() - width, POPOVER_MARGIN, max_x);
+    const bottom = @max(POPOVER_MARGIN, @as(f32, @floatFromInt(extent.height)) - anchor.y() + MENU_GAP);
+    // The backdrop's padding is how far the panel sits from the window's bottom-left corner.
+    const backdrop = try context.arena().create(ui.Style);
+    backdrop.* = .{
+        .@"align" = .end,
+        .justify = .start,
+        .padding = .init(POPOVER_MARGIN, POPOVER_MARGIN, bottom, x),
+        .background = .transparent,
+    };
+    const dialog = Dialog{ .is_open = is_open, .key = key, .style = try withWidth(context, &style.menu, width), .parts = .{ .backdrop = backdrop } };
+    _ = try dialog.open(context);
+    return dialog;
 }
 
 /// Zero until `key` has been laid out with a measured state.
@@ -1398,7 +1462,7 @@ pub fn dragHandle(context: *ui.Frame, key: ui.Key) !void {
     const response = try handle.openResponse(context);
     try context.ui().setAccessibilityName(response.id, lang.text("Move"));
     if (response.hovered) context.ui().requestCursor(.move);
-    const glyph_key = key.indexed(1);
+    const glyph_key = partKey(key, .glyph);
     try context.e(Canvas{
         .key = glyph_key,
         .commands = try glyphs.commands(context.arena(), .grip, style.DRAG_GRIP_SIZE, try glyphs.snapOffset(context, glyph_key), style.MUTED.value),
@@ -1414,15 +1478,22 @@ pub fn glyphButton(context: *ui.Frame, key: ui.Key, glyph: glyphs.Glyph, label: 
     const shown = lang.text(label);
     if (shown.len > 0) try context.ui().setAccessibilityName(response.id, shown);
     const color = if (is_disabled) style.MUTED else style.TEXT;
-    const glyph_key = key.indexed(1);
+    const glyph_key = partKey(key, .glyph);
     try context.e(Canvas{
         .key = glyph_key,
         .commands = try glyphs.commands(context.arena(), glyph, glyphs.TAB_SIZE, try glyphs.snapOffset(context, glyph_key), color.value),
         .style = &style.tab_glyph,
     });
-    if (shown.len > 0) try context.e(Text{ .selectable = false, .key = key.indexed(2), .content = shown, .style = if (is_disabled) &style.muted_text else &style.button_text });
+    if (shown.len > 0) try context.e(Text{ .selectable = false, .key = partKey(key, .label), .content = shown, .style = if (is_disabled) &style.muted_text else &style.button_text });
     try button.close(context);
     return response.clicked and !is_disabled;
+}
+
+/// Accent text with a hand cursor on hover; true when clicked.
+pub fn link(context: *ui.Frame, key: ui.Key, label: []const u8) !bool {
+    const response = try context.interact(Button{ .key = key, .label = label, .style = &style.link });
+    if (response.hovered) context.ui().requestCursor(.pointer);
+    return response.clicked;
 }
 
 /// knots lays out a Text without padding, border or background, so they go on a surrounding Rect.
@@ -1446,27 +1517,19 @@ pub fn textStyle(arena: std.mem.Allocator, color: u32, size: f32, options: TextO
     return text_style;
 }
 
-/// A Dialog with its panel's top-left corner at `corner`, over a backdrop that doesn't dim.
-fn openPlaced(context: *ui.Frame, key: ui.Key, is_open: *bool, panel_style: *const ui.Style, corner: [2]f32) !Dialog {
-    // The backdrop's padding is how far the panel sits from the window's top-left corner.
-    const backdrop = try context.arena().create(ui.Style);
-    backdrop.* = .{
-        .@"align" = .start,
-        .justify = .start,
-        .padding = .init(corner[1], POPOVER_MARGIN, POPOVER_MARGIN, corner[0]),
-        .background = .transparent,
-    };
-    const dialog = Dialog{ .is_open = is_open, .key = key, .style = panel_style, .parts = .{ .backdrop = backdrop } };
-    _ = try dialog.open(context);
-    return dialog;
-}
-
 /// Which of style.ACCENT_PRESETS `argb` is, alpha aside since the window draws the accent opaque.
 fn presetIndex(argb: u32) ?usize {
     for (style.ACCENT_PRESETS, 0..) |accent, index| {
         if (accent & 0x00FFFFFF == argb & 0x00FFFFFF) return index;
     }
     return null;
+}
+
+/// `base` fitting its content up to `max_height`, made in the frame's arena.
+fn withMaxHeight(context: *ui.Frame, base: *const ui.Style, max_height: f32) !*const ui.Style {
+    const sized = try context.arena().create(ui.Style);
+    sized.* = base.with(.{ .height = .{ .kind = .fit, .max = max_height } });
+    return sized;
 }
 
 /// A swatch named `name` with its colour's hex as the value; `is_chosen` makes it one of a set of radio buttons.
@@ -1525,7 +1588,7 @@ fn openAnyGroup(context: *ui.Frame, key: ui.Key, group_style: *const ui.Style, i
     return .{ .key = key, .rect = rect, .is_enabled = is_enabled };
 }
 
-/// A label column's width, else `shown` on one line.
+/// The label column's fixed width if it has one, else the width of `shown` on one line.
 fn labelWidth(context: *ui.Frame, shown: []const u8, label_style: *const ui.Style) !f32 {
     if (label_style.width) |width| {
         if (width.kind == .fixed) return width.value;

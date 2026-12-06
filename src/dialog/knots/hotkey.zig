@@ -24,25 +24,23 @@ const slog = log.Scoped("dialog_knots");
 const SET_KEY = "Set key";
 const ADD_KEY = "Add another key";
 const RECORDING_PROMPT = "Press keys...";
-/// The field keys each combo, and the "or" before it, as its own key indexed past these, clear of its other parts.
+/// Each combo, and the "or" before it, gets a key indexed from these, clear of the field's other parts.
 const COMBO_KEY_BASE = 20;
 const OR_KEY_BASE = 30;
-/// A combo's caps start here, clear of its button's own indexed keys.
-const KEYCAP_KEY_BASE = 100;
 /// Fits MAX_KEYS of the longest combo, "Ctrl+Alt+Shift+Win+MediaPlayPause".
 const MANUAL_TEXT_SIZE = 128;
 /// How writeHolders names each of a hotkey group's keys.
 const GROUP_KEY_LABELS = [_]struct { field: []const u8, label: []const u8 }{
-    .{ .field = "forwardKey", .label = "Group '{name}' (forward)" },
-    .{ .field = "backwardKey", .label = "Group '{name}' (back)" },
-    .{ .field = "assignKey", .label = "Group '{name}' (assign)" },
-    .{ .field = "minimizeKey", .label = "Group '{name}' (minimize)" },
-    .{ .field = "closeKey", .label = "Group '{name}' (close)" },
+    .{ .field = "forward_key", .label = "Group '{name}' (forward)" },
+    .{ .field = "backward_key", .label = "Group '{name}' (back)" },
+    .{ .field = "assign_key", .label = "Group '{name}' (assign)" },
+    .{ .field = "minimize_key", .label = "Group '{name}' (minimize)" },
+    .{ .field = "close_key", .label = "Group '{name}' (close)" },
 };
 
 comptime {
     var key_count = 0;
-    for (@typeInfo(config.HotkeyGroupConfig).@"struct".field_types) |F| {
+    for (@typeInfo(config.HotkeyGroup).@"struct".field_types) |F| {
         if (F == KeyList) key_count += 1;
     }
     std.debug.assert(key_count == GROUP_KEY_LABELS.len);
@@ -53,7 +51,7 @@ const Recording = struct {
     id: u64,
     /// The combo the capture replaces, or null to add one.
     slot: ?usize,
-    /// Set by onWindowMessage or onWinKey; the field applies it on its next frame.
+    /// Set by onWindowMessage or onHookCapture; the field applies it on its next frame.
     captured: ?u32 = null,
     /// MOD_* flags held so far, shown in the recording label before the key that completes the combo.
     held: u32 = 0,
@@ -218,7 +216,7 @@ pub const Recorder = struct {
                 context.requestRedraw();
             }
         }
-        if (self.session.global().get("advancedMode")) {
+        if (self.session.global().get("advanced_mode")) {
             const is_editing = self.manualEditFor(id) != null;
             if (try widgets_mod.glyphButton(context, key.indexed(4), .pencil, "", if (is_editing) &style.hotkey_edit_on else &style.icon_button, false)) {
                 if (is_editing) self.commitManual(ref, field_name) else try self.startManual(id, current);
@@ -237,10 +235,10 @@ pub const Recorder = struct {
         self.conflicts = try findConflicts(self.session, context.arena());
     }
 
-    /// Windows hands a bare Win press to the Start Menu first, so the keyboard hook reports it.
-    pub fn onWinKey(self: *Recorder, modifiers: u32) void {
+    /// A combo Windows acts on before the window sees it, like a bare Win press or Alt+Tab, as the keyboard hook reports it.
+    pub fn onHookCapture(self: *Recorder, combo: u32) void {
         const recording = if (self.recording) |*active| active else return;
-        if (recording.captured == null) self.capture(vk.VK_LWIN, modifiers);
+        if (recording.captured == null) self.capture(vk.extractVk(combo), vk.extractModifiers(combo));
     }
 
     /// Lit while hovered or focused, like a settings row; its remove badge shows then and whenever `shows_remove`, and Delete on its caps removes it too.
@@ -301,7 +299,7 @@ pub const Recorder = struct {
             width += comptime style.hotkey_add_gap.padding.?.left() + style.CONTROL_HEIGHT;
             part_count += 1;
         }
-        if (self.session.global().get("advancedMode")) {
+        if (self.session.global().get("advanced_mode")) {
             width += style.CONTROL_HEIGHT;
             part_count += 1;
         }
@@ -317,7 +315,7 @@ pub const Recorder = struct {
             try context.e(Text{ .selectable = false, .key = key.indexed(1), .content = lang.text(RECORDING_PROMPT), .style = &style.hotkey_prompt });
         } else {
             const part_index = try modifierCaps(context, key, held, keycaps, &keycaps.cap, &keycaps.modifier_text);
-            try context.e(Text{ .selectable = false, .key = key.indexed(KEYCAP_KEY_BASE + part_index), .content = "\u{2026}", .style = &style.hotkey_prompt });
+            try context.e(Text{ .selectable = false, .key = widgets_mod.partKey(key, .keycap).indexed(part_index), .content = "\u{2026}", .style = &style.hotkey_prompt });
         }
         try label.close(context);
     }
@@ -327,10 +325,11 @@ pub const Recorder = struct {
         const shown = lang.text(tip_text);
         const tip = Tooltip{ .key = key, .content = shown, .style = &style.hotkey_add_gap };
         _ = try tip.open(context);
-        const is_clicked = try widgets_mod.glyphButton(context, key.indexed(3), .add, "", &style.icon_button, false);
-        try context.ui().setAccessibilityName(key.indexed(3).hash(), shown);
+        const button_key = widgets_mod.partKey(key, .wrapped);
+        const is_clicked = try widgets_mod.glyphButton(context, button_key, .add, "", &style.icon_button, false);
+        try context.ui().setAccessibilityName(button_key.hash(), shown);
         // The row's label wins where there is one, since every hotkey's + has the same tooltip.
-        try self.widgets.nameControl(context, key.indexed(3));
+        try self.widgets.nameControl(context, button_key);
         try tip.close(context);
         return is_clicked;
     }
@@ -447,7 +446,7 @@ pub fn findConflicts(session: *session_mod.Session, arena: std.mem.Allocator) ![
     const profile = session.profile().ptr;
     return plan.conflicts(arena, .{
         .characters = profile.characters.items,
-        .groups = profile.hotkeyGroups.items,
+        .groups = profile.hotkey_groups.items,
         .hotkeys = &profile.hotkeys,
         .global = session.global().ptr,
     });
@@ -462,19 +461,19 @@ pub fn writeHolders(session: *session_mod.Session, arena: std.mem.Allocator, wri
     for (profile.characters.items) |character| {
         if (holds(character.hotkey, combo)) try names.append(arena, try lang.format(arena, "Character '{name}'", .{ .name = character.name }));
     }
-    for (profile.hotkeyGroups.items) |group| {
+    for (profile.hotkey_groups.items) |group| {
         inline for (GROUP_KEY_LABELS) |group_key| {
             if (holds(@field(group, group_key.field), combo)) try names.append(arena, try lang.format(arena, group_key.label, .{ .name = group.name }));
         }
     }
     try addFixedHolders(arena, &names, global, combo);
-    for (global.profileSwitchHotkeys.items) |entry| {
-        if (holds(entry.hotkey, combo)) try names.append(arena, try lang.format(arena, "Switch to: {name}", .{ .name = config.profileDisplayName(entry.targetProfile) }));
+    for (global.profile_switch_hotkeys.items) |entry| {
+        if (holds(entry.hotkey, combo)) try names.append(arena, try lang.format(arena, "Switch to: {name}", .{ .name = config.profileDisplayName(entry.target_profile) }));
     }
-    for (global.appHotkeys.items) |entry| {
-        if (holds(entry.hotkey, combo)) try names.append(arena, try lang.format(arena, "App '{name}'", .{ .name = entry.executableName }));
+    for (global.app_hotkeys.items) |entry| {
+        if (holds(entry.hotkey, combo)) try names.append(arena, try lang.format(arena, "App '{name}'", .{ .name = entry.executable_name }));
     }
-    for (global.urlHotkeys.items) |entry| {
+    for (global.url_hotkeys.items) |entry| {
         if (holds(entry.hotkey, combo)) try names.append(arena, try lang.format(arena, "URL '{url}'", .{ .url = entry.url }));
     }
     for (names.items, 0..) |name, index| {
@@ -535,7 +534,7 @@ fn comboCaps(context: *ui.Frame, key: ui.Key, combo: u32, keycaps: *const style.
     const modifier_text = if (is_conflict) &keycaps.conflict_text else &keycaps.modifier_text;
     const key_text = if (is_conflict) &keycaps.conflict_text else &keycaps.text;
     const part_index = try modifierCaps(context, key, vk.extractModifiers(combo), keycaps, cap_style, modifier_text);
-    try cap(context, key.indexed(KEYCAP_KEY_BASE + part_index), try keyCapName(context, combo), cap_style, key_text);
+    try cap(context, widgets_mod.partKey(key, .keycap).indexed(part_index), try keyCapName(context, combo), cap_style, key_text);
 }
 
 /// A cap and a + for each of `modifiers`' MOD_* flags; returns how many parts it keyed, so what follows takes the next.
@@ -543,8 +542,8 @@ fn modifierCaps(context: *ui.Frame, key: ui.Key, modifiers: u32, keycaps: *const
     var part_index: usize = 0;
     for (vk.MODIFIER_NAMES) |modifier| {
         if (modifiers & modifier.flag == 0) continue;
-        try cap(context, key.indexed(KEYCAP_KEY_BASE + part_index), modifier.name, cap_style, text_style);
-        try context.e(Text{ .selectable = false, .key = key.indexed(KEYCAP_KEY_BASE + part_index + 1), .content = "+", .style = &keycaps.plus });
+        try cap(context, widgets_mod.partKey(key, .keycap).indexed(part_index), modifier.name, cap_style, text_style);
+        try context.e(Text{ .selectable = false, .key = widgets_mod.partKey(key, .keycap).indexed(part_index + 1), .content = "+", .style = &keycaps.plus });
         part_index += 2;
     }
     return part_index;

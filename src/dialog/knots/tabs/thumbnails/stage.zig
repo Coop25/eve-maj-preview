@@ -4,6 +4,7 @@ const ui = @import("ui");
 const config = @import("../../../../config.zig");
 const types = @import("../../../../config/types.zig");
 const draw = @import("../../../../thumbnail/draw.zig");
+const laser_glyphs = @import("../../../../activity/laser_glyphs.zig");
 const session = @import("../../session.zig");
 const style = @import("../../style.zig");
 const widgets = @import("../../widgets.zig");
@@ -69,9 +70,9 @@ pub fn show(window: *Window, context: *ui.Frame) !void {
     const stage_key: ui.Key = .str("knots.stage");
     _ = try ui_state.state.getOrCreate(.measured, ui_state.allocator, stage_key.hash());
     const stage_box = measuredBox(ui_state, stage_key);
-    const opacity = @as(f32, @floatFromInt(thumbnail.thumbnailOpacity)) / 255.0;
+    const opacity = @as(f32, @floatFromInt(thumbnail.thumbnail_opacity)) / 255.0;
     // Opaque, since the real fill ignores alpha.
-    const background = if (thumbnail.showLivePreview) CLIENT_BACKGROUND else thumbnail.blankFill(window.session.profile().ptr.focusedBorderColor()) | 0xFF000000;
+    const background = if (thumbnail.show_live_preview) CLIENT_BACKGROUND else thumbnail.blankFill(window.session.profile().ptr.focusedBorderColor()) | 0xFF000000;
     const stage_style = try arena.create(ui.Style);
     stage_style.* = .{
         .width = .fixed(stage_size[0]),
@@ -81,7 +82,7 @@ pub fn show(window: *Window, context: *ui.Frame) !void {
     };
     const stage = Rect{ .key = stage_key, .style = stage_style };
     _ = try stage.open(context);
-    if (thumbnail.showLivePreview) try stageBackground(window, context, stage_size, opacity);
+    if (thumbnail.show_live_preview) try stageBackground(window, context, stage_size, opacity);
 
     inline for (chips.CHIPS, 0..) |chip, index| {
         try showChip(window, context, chip, index, stage_box, stage_size, scale);
@@ -179,24 +180,39 @@ fn showChip(window: *Window, context: *ui.Frame, comptime chip: chips.Chip, comp
         .padding = .xy(padding[0], padding[1]),
         .background = if (is_shown) .{ .color = color_convert.fromArgb(look.background_color) } else .{ .color = style.CHIP_OFF_FILL },
         .border_color = if (is_outlined) .accent else .{ .color = .transparent },
+        .direction = .column,
+        // Lined up as the thumbnail lines up a text's lines.
+        .@"align" = switch (draw.horizontalAlignOf(look.position)) {
+            .left => .start,
+            .center => .center,
+            .right => .end,
+        },
     });
     const button = Button{ .key = key, .style = chip_style };
     const response = try button.openResponse(context);
     try ui_state.setAccessibilityName(response.id, lang.text(chip.label));
     const is_hovered = response.hovered;
     if (is_hovered) ui_state.requestCursor(.move);
+    const foreground: ui.Color.Input = if (is_shown) color_convert.solid(look.color) else .{ .color = style.TEXT };
     const text_style = try arena.create(ui.Style);
     text_style.* = .{
         .font = switch (look.font_weight) {
-            .Regular, .Italic => style.FONT_REGULAR,
-            .Bold, .BoldItalic => style.FONT_SEMIBOLD,
+            .regular, .italic => style.FONT_REGULAR,
+            .bold, .bold_italic => style.FONT_SEMIBOLD,
         },
         .font_size = .{ .px = @as(f32, @floatFromInt(look.font_size)) * scale },
-        .foreground = if (is_shown) color_convert.solid(look.color) else .{ .color = style.TEXT },
+        .foreground = foreground,
     };
-    try context.e(Text{ .selectable = false, .key = key.indexed(1), .content = chip.sample, .style = text_style });
+    const content = if (look.shows_prefix) try std.mem.concat(arena, u8, &.{ chip.prefix orelse "", chip.sample }) else chip.sample;
+    const line_style = try arena.create(ui.Style);
+    line_style.* = .{ .direction = .row, .@"align" = .center, .gap = panel_preview.scaled(scale, laser_glyphs.TEXT_GAP) };
+    const line = Rect{ .key = widgets.partKey(key, .line), .style = line_style };
+    _ = try line.open(context);
+    try context.e(Text{ .selectable = false, .key = widgets.partKey(key, .label), .content = content, .style = text_style });
+    if (look.shows_lasers) try panel_preview.laserGlyphs(context, widgets.partKey(key, .lasers), panel_preview.SAMPLE_LASERS, look.font_size, scale, foreground, 1);
+    try line.close(context);
     // Hover, light and selection draw the accent outline instead.
-    if (!is_shown and !is_hovered and !is_outlined) try widgets.dashedOutline(context, key.indexed(3), chip_size, padding);
+    if (!is_shown and !is_hovered and !is_outlined) try widgets.dashedOutline(context, widgets.partKey(key, .outline), chip_size, padding);
     try button.close(context);
     try tip.close(context);
 }
@@ -262,22 +278,22 @@ fn stageBackground(window: *Window, context: *ui.Frame, stage_size: [2]f32, opac
 /// Drawn by the thumbnail's own border code at real size, then scaled with the stage.
 fn focusedBorder(context: *ui.Frame, profile: *const config.Config, stage_size: [2]f32) !void {
     const thumbnail = &profile.thumbnail;
-    if (!thumbnail.showBorderWhenFocused) return;
+    if (!thumbnail.show_border_when_focused) return;
     const border_color = profile.focusedBorderColor();
     const width: usize = @intCast(@max(thumbnail.width, 1));
     const height: usize = @intCast(@max(thumbnail.height, 1));
     // drawBorder needs room for both sides.
-    const border_width = @min(thumbnail.borderWidth, @min(width, height) / 2);
+    const border_width = @min(thumbnail.border_width, @min(width, height) / 2);
     const pixels = try context.arena().alloc(u32, width * height);
     @memset(pixels, 0);
-    draw.drawBorder(.{ .pixels = pixels.ptr, .width = width, .height = height }, border_width, border_color, thumbnail.borderStyle);
+    draw.drawBorder(.{ .pixels = pixels.ptr, .width = width, .height = height }, border_width, border_color, thumbnail.border_style);
 
     const look = extern struct { width: u32, height: u32, border_width: u32, color: u32, style: u32 }{
         .width = @intCast(width),
         .height = @intCast(height),
         .border_width = @intCast(border_width),
         .color = border_color,
-        .style = @backingInt(thumbnail.borderStyle),
+        .style = @backingInt(thumbnail.border_style),
     };
     const image_style = try context.arena().create(ui.Style);
     image_style.* = .{
@@ -310,7 +326,7 @@ fn scaleAlpha(argb: u32, alpha: f32) ui.Color {
 
 comptime {
     // zoneFor relies on TextPosition's reading order.
-    std.debug.assert(@backingInt(types.TextPosition.TopLeft) == 0);
-    std.debug.assert(@backingInt(types.TextPosition.Center) == 4);
-    std.debug.assert(@backingInt(types.TextPosition.BottomRight) == 8);
+    std.debug.assert(@backingInt(types.TextPosition.top_left) == 0);
+    std.debug.assert(@backingInt(types.TextPosition.center) == 4);
+    std.debug.assert(@backingInt(types.TextPosition.bottom_right) == 8);
 }

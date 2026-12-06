@@ -31,7 +31,7 @@ pub const TEXT_SECONDARY = color_convert.fromArgb(palette.TEXT_SECONDARY);
 pub const MUTED = color_convert.fromArgb(palette.MUTED);
 /// Hints and intros: lighter than MUTED so small text stays readable, still a step under labels.
 pub const HINT_TEXT = color_convert.fromArgb(palette.HINT_TEXT);
-pub const DESTRUCTIVE = color("#d3673f");
+pub const DESTRUCTIVE = color_convert.fromArgb(palette.DESTRUCTIVE);
 pub const DESTRUCTIVE_FILL = color("#ad4527");
 pub const DESTRUCTIVE_FILL_HOVER = color("#bb4f30");
 pub const WHITE = color("#ffffff");
@@ -63,7 +63,7 @@ pub const theme = ui.Theme.parse(.{
     .bg = .{ .hex = "#111214" },
     .elevated = .{ .hex = "#1e1f22" },
     .muted = .{ .hex = "#2a2b2e" },
-    // The accent's hover shade; form.applyAccent sets both from the profile's accentColor.
+    // The accent's hover shade; form.applyAccent sets both from the profile's accent_color.
     .accented = .{ .hex = "#e8b75f" },
     .inverted = .{ .hex = "#111214" },
     .text = .{ .hex = "#e8e6e1" },
@@ -97,7 +97,8 @@ comptime {
     std.debug.assert(CONTROL_HEIGHT == palette.CONTROL_HEIGHT);
     std.debug.assert(RADIUS == palette.RADIUS);
     std.debug.assert(SMALL_RADIUS == palette.SMALL_RADIUS);
-    std.debug.assert(MENU_WIDTH == palette.MENU_WIDTH);
+    std.debug.assert(HEADER_HEIGHT == palette.TITLE_BAR_HEIGHT);
+    std.debug.assert(CAPTION_BUTTON_WIDTH == palette.CAPTION_BUTTON_WIDTH);
 }
 /// How far a section's text and controls sit in from its card's sides.
 const SECTION_EDGE = 12;
@@ -107,7 +108,7 @@ const SECTION_GAP = 18;
 const CONTENT_MARGIN = 12;
 const CARD_BORDER_WIDTH = 1;
 const SCROLLBAR_THICKNESS = 6;
-/// Just clears the scrollbar, since a pane of rows already sits a row's inset inside them.
+/// Just clears the scrollbar, since a pane's rows already sit a row's inset in from its edge.
 pub const ROW_SCROLLBAR_GUTTER = SCROLLBAR_THICKNESS + 2;
 pub const LABEL_WIDTH = 190;
 
@@ -140,11 +141,26 @@ pub const sidebar: Style = .{
     .width = .fixed(SIDEBAR_WIDTH),
     .height = .grow(),
     .direction = .column,
+    .background = .{ .color = CHROME },
+    .border_width = .edges(0, 1, 0, 0),
+    .border_color = .{ .color = DIVIDER },
+};
+/// The tabs, scrolling above the sidebar's foot.
+pub const sidebar_tabs: Style = .{
+    .width = .grow(),
+    .height = .grow(),
+    .direction = .column,
     // Short at the top, so the first group label's capitals line up with the first section heading's.
     .padding = .init(1, 6, 6, 6),
     .overflow = .scroll_y,
-    .background = .{ .color = CHROME },
-    .border_width = .edges(0, 1, 0, 0),
+};
+/// The profile button, padded like the footer beside it so their top borders run as one line.
+pub const sidebar_foot: Style = .{
+    .width = .grow(),
+    .direction = .row,
+    .@"align" = .center,
+    .padding = .xy(6, footer.padding.?.top()),
+    .border_width = .edges(1, 0, 0, 0),
     .border_color = .{ .color = DIVIDER },
 };
 
@@ -494,8 +510,10 @@ pub const segment_label_selected: Style = .{ .font = FONT_SEMIBOLD, .foreground 
 
 /// Shared by number boxes with and without a unit inside, so their left edges line up; a unit box widens past it for a long unit.
 pub const NUMBER_WIDTH = 64;
-/// A unit box's room for its number and the box's own edges, which bind.openUnitField adds its unit's width to.
+/// A unit box's usual room for its number and the box's own edges; bind.numberRoom narrows it for a small whole number.
 pub const UNIT_FIELD_NUMBER_ROOM = 48;
+/// The box's border and padding around its number, with a little room for the caret.
+pub const UNIT_FIELD_EDGES = 24;
 pub const number_input: Style = text_input.with(.{ .width = .fixed(NUMBER_WIDTH) });
 /// A number box with its unit inside, e.g. "85 %": this field draws the box, around unit_field_input and the unit.
 pub const unit_field: Style = .{
@@ -592,33 +610,53 @@ pub const link: Style = .{
     .foreground = .accent,
     .font_size = .xs,
     .radius = .none,
-    .hover = &.{ .foreground = .accented, .state_layer = 0 },
+    .hover = &.{ .foreground = .highlighted, .state_layer = 0 },
     .active = &.{ .state_layer = 0 },
 };
 
 /// One of three equal columns, as the credits list them.
 pub const thanks_name: Style = .{ .width = .grow(), .font_size = .xs, .foreground = .{ .color = MUTED } };
 
-/// The bar across the top, holding the brand and the profile button.
+/// Prompts keep clear of it, since it draws over them.
+const HEADER_HEIGHT = 44;
+/// The window's title bar: the brand, then the window's buttons flush with its top and right edges.
 pub const header: Style = .{
     .width = .grow(),
-    .height = .fixed(44),
+    .height = .fixed(HEADER_HEIGHT),
     .direction = .row,
     .@"align" = .center,
     .gap = 8,
-    .padding = .xy(12, 8),
+    .padding = .init(0, 0, 0, 12),
+    // Over a prompt's backdrop, so the window can still be moved and closed like with Windows' own title bar.
+    .layer = .chrome,
     .background = .{ .color = CHROME },
     .border_width = .edges(0, 0, 1, 0),
     .border_color = .{ .color = DIVIDER },
 };
+const CAPTION_BUTTON_WIDTH = 46;
+/// Minimize and maximize, as wide as Windows' own.
+pub const caption_button: Style = .{
+    .width = .fixed(CAPTION_BUTTON_WIDTH),
+    .height = .grow(),
+    .padding = .all(0),
+    .background = .transparent,
+    .radius = .none,
+    .hover = &.{ .background = .{ .color = SURFACE }, .state_layer = 0 },
+    .active = &.{ .background = .{ .color = SURFACE_ALT }, .state_layer = 0 },
+};
+pub const caption_close_button: Style = caption_button.with(.{
+    .hover = &.{ .background = .{ .color = DESTRUCTIVE }, .state_layer = 0 },
+    .active = &.{ .background = .{ .color = DESTRUCTIVE }, .state_layer = 0.2 },
+});
+pub const caption_glyph: Style = .{ .width = .fixed(glyphs.ICON_SIZE), .height = .fixed(glyphs.ICON_SIZE) };
 
 pub const app_mark: Style = .{ .width = .fixed(18), .height = .fixed(18) };
 pub const brand: Style = .{ .direction = .row, .@"align" = .center, .gap = 8 };
 pub const brand_name: Style = .{ .font = FONT_SEMIBOLD, .font_size = .md, .foreground = .{ .color = TEXT } };
 
-/// Opens the profile menu; as tall as the controls beside it.
+/// Opens the profile menu; as tall as the footer's buttons beside it.
 pub const profile_button: Style = .{
-    .width = .{ .kind = .fit, .min = 150 },
+    .width = .grow(),
     .height = .fixed(CONTROL_HEIGHT),
     .justify = .start,
     .gap = 8,
@@ -627,6 +665,8 @@ pub const profile_button: Style = .{
     .border_width = .all(1),
     .border_color = .{ .color = BORDER_STRONG },
     .radius = .md,
+    // Clips a name too long for the sidebar at the button's edge, rather than letting it spill over the content.
+    .overflow = .hidden,
     .hover = &.{ .border_color = .accent, .state_layer = 0 },
     .active = &.{ .state_layer = 0 },
 };
@@ -635,15 +675,16 @@ pub const profile_name: Style = .{ .width = .grow(), .foreground = .{ .color = T
 /// knots' select sizes its chevron to 10px at the dialog's text size.
 pub const SELECT_CHEVRON_SIZE = 10;
 pub const select_chevron: Style = .{ .width = .fixed(SELECT_CHEVRON_SIZE), .height = .fixed(SELECT_CHEVRON_SIZE) };
+pub const PROFILE_SWATCH_SIZE = 12;
 /// A profile's accent colour beside its name; the caller sets its colour.
-pub const profile_swatch: Style = .{ .width = .fixed(12), .height = .fixed(12), .radius = .{ .fixed = SMALL_RADIUS } };
+pub const profile_swatch: Style = .{ .width = .fixed(PROFILE_SWATCH_SIZE), .height = .fixed(PROFILE_SWATCH_SIZE), .radius = .{ .fixed = SMALL_RADIUS } };
 
-pub const MENU_WIDTH = 260;
-/// widgets.openMenu's panel.
+pub const MENU_BORDER = 1;
+/// widgets.openMenu's panel, which it gives the width its caller measured.
 pub const menu: Style = .{
-    .width = .fixed(MENU_WIDTH),
     .padding = .all(6),
     .background = .{ .color = PANEL },
+    .border_width = .all(MENU_BORDER),
     .border_color = .{ .color = BORDER_STRONG },
     .radius = .md,
 };
@@ -776,18 +817,27 @@ pub const disabled_button: Style = .{
     .active = &.{ .state_layer = 0 },
 };
 
+const MODAL_PADDING = 16;
 /// Not scrolled: its wrapped text can measure a fraction over and show a scrollbar.
 pub const modal: Style = .{
     .width = .fixed(360),
     .gap = 12,
+    .padding = .all(MODAL_PADDING),
     .overflow = .visible,
     .background = .{ .color = PANEL },
     .border_color = .{ .color = BORDER },
     .radius = .md,
 };
 
+/// Between a prompt and the window's edges, or the title bar above it.
+const MODAL_MARGIN = 24;
 /// Blurs the dialog behind on top of knots' dimming, so the modal reads as in front.
-pub const modal_backdrop: Style = .{ .backdrop = .{ .blur = 3 } };
+pub const modal_backdrop: Style = .{
+    .backdrop = .{ .blur = 3 },
+    .padding = .init(HEADER_HEIGHT + MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN),
+};
+/// The window's height no prompt can use: the title bar, the margins and the prompt's own padding.
+pub const MODAL_CHROME_HEIGHT = HEADER_HEIGHT + 2 * MODAL_MARGIN + 2 * MODAL_PADDING;
 
 pub const modal_text: Style = .{ .foreground = .{ .color = TEXT_SECONDARY }, .wrap = true, .width = .grow() };
 /// The update prompt's release notes, a line apart.
@@ -939,7 +989,7 @@ pub const bench_eye_on: Style = bench_eye.with(.{
 pub const bench_eye_glyph: Style = .{ .width = .fixed(glyphs.TAB_SIZE), .height = .fixed(glyphs.TAB_SIZE) };
 /// Wide enough for the longest part's name and its switch.
 pub const PART_LIST_WIDTH = 196;
-/// A preview's parts, one a row, like a roster.
+/// A preview's parts, one per row, like a roster.
 pub const part_list: Style = .{
     .width = .fixed(PART_LIST_WIDTH),
     .direction = .column,
@@ -960,7 +1010,8 @@ pub const part_row: Style = .{
     .radius = .md,
 };
 pub const part_row_selected: Style = part_row.with(.{ .background = .{ .color = SURFACE_ALT } });
-/// After roster_row.
+pub const part_row_lit: Style = part_row.with(.{ .background = .{ .color = SURFACE } });
+/// After roster_row; part_row_lit lights the whole row instead.
 pub const part_row_button: Style = .{
     .width = .grow(),
     .height = .fixed(CONTROL_HEIGHT),
@@ -971,7 +1022,7 @@ pub const part_row_button: Style = .{
     .padding = .xy(6, 0),
     .background = .transparent,
     .radius = .md,
-    .hover = &.{ .background = .{ .color = SURFACE }, .state_layer = 0 },
+    .hover = &.{ .state_layer = 0 },
     .active = &.{ .state_layer = 0 },
 };
 /// The preview's header as the Panel part, whose outline is drawn on the whole frame instead.
@@ -998,15 +1049,6 @@ pub const bench_inspector: Style = .{
     .gap = 8,
     .padding = .init(10, SECTION_EDGE - ROW_INSET, 12, SECTION_EDGE - ROW_INSET),
 };
-/// The inspector's heading, the selected part's name.
-pub const inspector_title: Style = .{
-    .width = .grow(),
-    .height = .{ .kind = .fit, .min = CONTROL_HEIGHT },
-    .direction = .row,
-    .@"align" = .center,
-    .padding = .xy(ROW_INSET, 0),
-};
-pub const inspector_title_text: Style = heading.with(.{ .width = .grow() });
 
 /// A thumbnail space's colour in the roster; the roster sets its colour.
 pub const SPACE_DOT_SIZE = 10;
@@ -1065,11 +1107,11 @@ pub const icon_button_danger_text: Style = icon_button.with(.{
 pub const icon_button_disabled_text: Style = icon_button_disabled.with(.{ .font_size = .{ .px = 15 } });
 pub const icon_button_confirm: Style = confirm_button.with(.{ .width = .fixed(CONTROL_HEIGHT), .padding = .all(0), .justify = .center });
 
-/// A roster beside its details outside a filling tab, both fitting their content; only the roster is inset, as the details' rows inset themselves.
-pub const master_detail: Style = .{ .width = .grow(), .direction = .row, .gap = 8, .padding = .init(0, 0, 0, ROW_INSET) };
+/// A roster beside its details outside a filling tab, both fitting their content; the roster sits as far from the card's side as from its top.
+pub const master_detail: Style = .{ .width = .grow(), .direction = .row, .gap = 8, .padding = .init(0, 0, 0, section.padding.?.top() - section.padding.?.left()) };
 /// A master-detail filling the rest of its section, for a tab that fills the window.
 pub const master_detail_fill: Style = master_detail.with(.{ .height = .grow() });
-/// A little over a space with Behavior and Order By needs, so picking another space doesn't resize the card.
+/// A little over the height a space with Behavior and Order By needs, so picking another space doesn't resize the card.
 pub const spaces_master_detail: Style = master_detail.with(.{ .height = .{ .kind = .fit, .min = 420 } });
 /// A roster in a scrolling tab whose rows scroll inside it, so adding one doesn't push it off the bottom.
 pub const roster_fixed: Style = roster.with(.{ .height = .fixed(220) });
@@ -1183,7 +1225,7 @@ pub const hotkey_remove: Style = .{
     },
     .active = &.{ .state_layer = 0 },
 };
-/// A hotkey's combos and buttons at the row's right edge; a control tall, so the row keeps its height when a full hotkey loses its +.
+/// A hotkey's combos and buttons at the row's right edge; as tall as a control, so the row keeps its height when a full hotkey loses its +.
 pub const hotkey_row: Style = inline_row.with(.{ .justify = .end, .height = .{ .kind = .fit, .min = CONTROL_HEIGHT } });
 /// hotkey_row in an aligned row, whose growing label already pushes it right.
 pub const hotkey_row_fit: Style = hotkey_row.with(.{ .width = .fit() });
@@ -1302,8 +1344,17 @@ pub const import_section_cell: Style = .{ .width = .grow() };
 /// A group of the Import dialog's sections: its checkbox over its grid.
 pub const import_section_group: Style = .{ .width = .grow(), .direction = .column, .gap = 6, .padding = .init(6, 0, 0, 0) };
 
-/// Room for the Import dialog's lists and an update's notes, scrolling once they outgrow the window.
+/// Room for the Import dialog's lists, scrolling once they outgrow the window.
 pub const modal_wide: Style = modal.with(.{ .width = .fixed(520), .overflow = .scroll_y });
+/// modal_wide whose notes scroll in a widgets.openModalScroll pane instead, so its buttons stay in sight.
+pub const modal_notes: Style = modal_wide.with(.{ .overflow = .hidden });
+/// widgets.openModalScroll's pane, which it gives a height.
+pub const modal_scroll: ScrollPane = .{
+    .pane = &modal_scroll_pane,
+    .scrolling = &modal_scroll_pane.with(.{ .padding = .init(0, ROW_SCROLLBAR_GUTTER, 0, 0) }),
+    .content = &.{ .width = .grow(), .direction = .column, .gap = modal.gap.? },
+};
+const modal_scroll_pane: Style = .{ .width = .grow(), .direction = .column, .overflow = .scroll_y };
 
 /// Modal text that sits on a line with something after it, e.g. a link.
 pub const modal_text_inline: Style = .{ .foreground = .{ .color = TEXT_SECONDARY } };
@@ -1385,7 +1436,6 @@ fn keycapsSized(comptime size: KeycapSize) Keycaps {
     };
 }
 
-/// A bad literal fails the build, as it runs at compile time.
 fn color(comptime hex: []const u8) Color {
-    return Color.hex(hex) catch unreachable;
+    return comptime (Color.hex(hex) catch @compileError("Invalid colour literal '" ++ hex ++ "'"));
 }
