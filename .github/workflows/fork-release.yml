@@ -1,0 +1,90 @@
+name: Fork Release
+
+# Publishes a GitHub release on this fork for a pushed vX.Y.Z tag, built from the fork's own source.
+# Upstream's "Release" workflow needs the author's signing key and Discord webhooks, so it's
+# disabled in this fork's Actions settings (not edited, so syncing upstream never conflicts).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish, e.g. v1.1.0
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Check the tag matches VERSION
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:TAG -ne "v$version") { throw "Tag $env:TAG doesn't match VERSION $version" }
+
+      # A cold fetch of knots' git deps often drops the connection; every dependency is hash-checked.
+      - name: Fetch dependencies
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 3; $i++) { zig build --fetch=all; if ($LASTEXITCODE -eq 0) { exit 0 } }
+          exit 1
+
+      - name: Run the unit tests
+        run: zig build test
+
+      - name: Build (release)
+        run: zig build --release=safe
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $name = "eve-maj-preview-v$version-portable"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          $dist = Join-Path $env:RUNNER_TEMP "dist"
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "licenses"), $dist | Out-Null
+          Copy-Item zig-out\bin\eve-maj-preview.exe $stage
+          Copy-Item sounds -Destination $stage -Recurse
+          Copy-Item licenses\*.txt (Join-Path $stage "licenses")
+          $zip = Join-Path $dist "$name.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+          $lines = foreach ($file in @((Join-Path $stage "eve-maj-preview.exe"), $zip)) {
+            "$((Get-FileHash $file -Algorithm SHA256).Hash.ToLower())  $(Split-Path $file -Leaf)"
+          }
+          $lines | Set-Content (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+
+          # Notes: CHANGELOG's section for this version, then where the build came from.
+          $changelog = Get-Content docs\CHANGELOG.md -Raw
+          $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
+          $section = if ($changelog -match $pattern) { $Matches[1].Trim() } else { "No changelog section for $version." }
+          $notes = "$section`n`n---`nBuilt by this fork's Fork Release workflow from commit ${{ github.sha }}.`n`n**SHA-256**`n``````n$($lines -join "`n")`n``````"
+          $notes | Set-Content (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP "dist"
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "$env:TAG already has a release; skipping"; exit 0 }
+          $prerelease = if ($env:TAG -match '-') { @('--prerelease') } else { @('--latest') }
+          gh release create $env:TAG (Get-ChildItem $dist).FullName --repo $env:GITHUB_REPOSITORY `
+            --title "EVE-Maj Preview $env:TAG" --notes-file (Join-Path $env:RUNNER_TEMP "notes.md") @prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
