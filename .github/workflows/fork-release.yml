@@ -73,7 +73,8 @@ jobs:
           $changelog = Get-Content docs\CHANGELOG.md -Raw
           $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
           $section = if ($changelog -match $pattern) { $Matches[1].Trim() } else { "No changelog section for $version." }
-          $notes = "$section`n`n---`nBuilt by this fork's Fork Release workflow from commit ${{ github.sha }}.`n`n**SHA-256**`n``````n$($lines -join "`n")`n``````"
+          $commit = (git rev-parse HEAD).Trim()
+          $notes = "$section`n`n---`nBuilt by this fork's Fork Release workflow from commit $commit.`n`n**SHA-256**`n``````n$($lines -join "`n")`n``````"
           $notes | Set-Content (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
 
       - name: Publish the release
@@ -84,7 +85,9 @@ jobs:
           $dist = Join-Path $env:RUNNER_TEMP "dist"
           gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "$env:TAG already has a release; skipping"; exit 0 }
-          $prerelease = if ($env:TAG -match '-') { @('--prerelease') } else { @('--latest') }
-          gh release create $env:TAG (Get-ChildItem $dist).FullName --repo $env:GITHUB_REPOSITORY `
-            --title "EVE-Maj Preview $env:TAG" --notes-file (Join-Path $env:RUNNER_TEMP "notes.md") @prerelease
+          [string[]]$ghArgs = @('release', 'create', $env:TAG)
+          $ghArgs += (Get-ChildItem $dist -File).FullName
+          $ghArgs += @('--repo', $env:GITHUB_REPOSITORY, '--title', "EVE-Maj Preview $env:TAG", '--notes-file', (Join-Path $env:RUNNER_TEMP "notes.md"))
+          $ghArgs += $(if ($env:TAG.Contains('-')) { '--prerelease' } else { '--latest' })
+          & gh @ghArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
