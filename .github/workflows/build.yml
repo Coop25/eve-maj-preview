@@ -1,0 +1,64 @@
+name: Build
+
+# Builds the app from this fork's own source, the same way upstream's releases do
+# (tools/release/release.psm1: zig build test, then zig build --release=safe), and
+# uploads the exe with its sounds and licences as a downloadable artifact.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      # A cold fetch of knots' git deps often drops the connection; every dependency is hash-checked.
+      - name: Fetch dependencies
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 3; $i++) { zig build --fetch=all; if ($LASTEXITCODE -eq 0) { exit 0 } }
+          exit 1
+
+      - name: Run the unit tests
+        run: zig build test
+
+      - name: Build (release)
+        run: zig build --release=safe
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "eve-maj-preview-v$version-$sha"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "licenses") | Out-Null
+          Copy-Item zig-out\bin\eve-maj-preview.exe $stage
+          Copy-Item sounds -Destination $stage -Recurse
+          Copy-Item licenses\*.txt (Join-Path $stage "licenses")
+          $hash = (Get-FileHash (Join-Path $stage "eve-maj-preview.exe") -Algorithm SHA256).Hash
+          "$hash  eve-maj-preview.exe" | Set-Content (Join-Path $stage "SHA256.txt") -Encoding ascii
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "stage=$stage" >> $env:GITHUB_OUTPUT
+          "### Built $name`n`nSHA-256 of ``eve-maj-preview.exe``: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.stage }}
+          if-no-files-found: error
+          retention-days: 90
