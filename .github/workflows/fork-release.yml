@@ -74,7 +74,7 @@ jobs:
           $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)"
           $section = if ($changelog -match $pattern) { $Matches[1].Trim() } else { "No changelog section for $version." }
           $commit = (git rev-parse HEAD).Trim()
-          $notes = "$section`n`n---`nBuilt by this fork's Fork Release workflow from commit $commit.`n`n**SHA-256**`n``````n$($lines -join "`n")`n``````"
+          $notes = "$section`n`n---`nBuilt by this fork's Fork Release workflow from commit $commit.`n`n**SHA-256**`n```````n$($lines -join "`n")`n``````"
           $notes | Set-Content (Join-Path $env:RUNNER_TEMP "notes.md") -Encoding utf8
 
       - name: Publish the release
